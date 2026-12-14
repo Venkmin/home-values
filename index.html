@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Drive-by home values</title>
+<meta name="description" content="Satellite map that follows your GPS and shows estimated home values from the Kalamazoo County tax roll.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@700;800&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--ink:#10151c;--bg:#fff;--up:#0a8a3a;--down:#c0392b;--acc:#ffd23f}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:#000}
+#map{position:fixed;inset:0}
+.bar{position:fixed;left:0;right:0;top:0;display:flex;gap:8px;align-items:center;padding:calc(8px + env(safe-area-inset-top)) 10px 8px;z-index:1000;pointer-events:none}
+.bar>*{pointer-events:auto}
+.btn{border:0;border-radius:12px;min-height:48px;padding:0 16px;font:600 16px system-ui,sans-serif;background:rgba(16,21,28,.85);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.4);cursor:pointer}
+.btn.on{background:var(--acc);color:#10151c}
+#status{margin-left:auto;background:rgba(16,21,28,.8);color:#fff;border-radius:10px;padding:6px 10px;font-size:14px;max-width:55vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{position:absolute;left:0;bottom:0;transform:translate(-50%,0);display:flex;flex-direction:column;align-items:center;cursor:pointer;--c:#ff9a6b}
+.tag.c1{--c:#7fd6f5}.tag.c2{--c:#c6f36b}
+.tag .box{background:#0e1116;border-left:3px solid var(--c);padding:5px 9px 5px 7px;clip-path:polygon(0 0,calc(100% - 9px) 0,100% 9px,100% 100%,0 100%);box-shadow:0 2px 10px rgba(0,0,0,.6);white-space:nowrap;font-family:"Inter",system-ui,sans-serif}
+.tag .top{display:flex;gap:6px;align-items:center;font:700 12px/1.1 "Inter",system-ui,sans-serif;color:#fff}
+.tag .chip{background:var(--c);color:#0e1116;padding:1px 5px;font-size:11px}
+.tag .row{display:flex;gap:6px;align-items:baseline}
+.tag .price{color:var(--c);font:800 20px/1.1 "Inter",system-ui,sans-serif}
+.tag .est{color:#cfd5dc;font:700 9px "Inter",system-ui,sans-serif;letter-spacing:.04em}
+.tag .sl{color:var(--c);opacity:.6;font:800 11px system-ui;letter-spacing:-2px}
+.tag .ln{width:1.5px;height:22px;background:var(--c)}
+.tag .dot{width:10px;height:10px;border-radius:50%;border:2px solid var(--c);background:#0e1116;margin-bottom:-5px}
+.pin{background:none;border:0}
+#card{position:fixed;left:50%;bottom:calc(12px + env(safe-area-inset-bottom));transform:translateX(-50%);width:min(440px,calc(100% - 20px));background:var(--bg);border-radius:16px;padding:16px 18px;z-index:1000;box-shadow:0 6px 24px rgba(0,0,0,.5);display:none}
+#card.show{display:block}
+#card h2{margin:0 36px 2px 0;font-size:19px;line-height:1.2}
+#card .sub{color:#5a6470;font-size:14px;margin-bottom:10px}
+#card .big{font-size:32px;font-weight:800;line-height:1.05}
+#card .chg{font-weight:700;margin:2px 0 10px}
+#card .chg.up{color:var(--up)}#card .chg.down{color:var(--down)}
+#card dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0 0 12px;font-size:14px}
+#card dt{color:#5a6470}#card dd{margin:0;font-weight:600}
+#card a.go{display:block;text-align:center;background:#10151c;color:#fff;text-decoration:none;border-radius:12px;padding:13px;font-weight:700}
+#card .x{position:absolute;top:8px;right:8px;width:40px;height:40px;border:0;background:#eef0f3;border-radius:50%;font-size:20px;cursor:pointer}
+#card .note{font-size:12px;color:#5a6470;margin-top:8px}
+.me{width:22px;height:22px;border-radius:50%;background:#1e88ff;border:4px solid #fff;box-shadow:0 0 0 6px rgba(30,136,255,.3)}
+.leaflet-control-attribution{font-size:10px}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="bar">
+  <button class="btn on" id="follow" title="Keep the map centred on you">Follow</button>
+  <button class="btn" id="demo" title="Simulate a drive in Kalamazoo">Demo drive</button>
+  <div id="status">Starting…</div>
+</div>
+<div id="card" role="dialog" aria-live="polite">
+  <button class="x" id="close" aria-label="Close">×</button>
+  <div id="cardBody"></div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+const LAYER='https://services3.arcgis.com/RGltUbqpl4h9E3Qh/arcgis/rest/services/Parcels_2025/FeatureServer/11/query';
+const FIELDS='PCOMBINED,PRESSCITY,PDRESSZIP,PELNUMBER,PRTYCLASS,PRTYCLSTXT,SAR1_MBOR,prv_mbor,TAX,Acres,BSAlink,WEBLINK';
+const MIN_ZOOM=16;               // only load parcels when zoomed in this far
+const START=[42.2917,-85.5872];  // downtown Kalamazoo
+
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=n=>'$'+Math.round(n).toLocaleString('en-US');
+const short=n=>n>=1e6?'$'+(n/1e6).toFixed(n>=1e7?0:1)+'M':'$'+Math.round(n/1e3)+'k';
+const setStatus=t=>{$('status').textContent=t};
+
+const map=L.map('map',{zoomControl:false,attributionControl:true}).setView(START,17);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{
+  maxZoom:21,maxNativeZoom:19,attribution:'Imagery © Esri, Maxar, Earthstar Geographics | Values: Kalamazoo County 2025 tax roll'}).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',{
+  maxZoom:21,maxNativeZoom:19,opacity:.85}).addTo(map);
+L.control.zoom({position:'bottomright'}).addTo(map);
+
+const outlines=L.geoJSON(null,{style:{color:'#ffd23f',weight:1,opacity:.6,fillOpacity:0},interactive:false}).addTo(map);
+const labels=L.layerGroup().addTo(map);
+const seen=new Map();  // parcel key -> properties
+
+function centroid(geom){
+  // area-weighted centroid of the largest ring
+  let rings=geom.type==='Polygon'?[geom.coordinates[0]]:geom.coordinates.map(p=>p[0]);
+  let best=null,bestA=0;
+  for(const r of rings){
+    let a=0,x=0,y=0;
+    for(let i=0,j=r.length-1;i<r.length;j=i++){const f=r[j][0]*r[i][1]-r[i][0]*r[j][1];a+=f;x+=(r[j][0]+r[i][0])*f;y+=(r[j][1]+r[i][1])*f}
+    if(Math.abs(a)>bestA&&a!==0){bestA=Math.abs(a);best=[y/(3*a),x/(3*a)]}
+  }
+  return best||[rings[0][0][1],rings[0][0][0]];
+}
+
+function isHome(p){const c=String(p.PRTYCLASS??'');return c.startsWith('4')&&c!=='402'&&+p.SAR1_MBOR>0}
+
+function addParcel(f){
+  const p=f.properties||{};
+  const key=f.id??p.PELNUMBER;
+  if(seen.has(key)||!f.geometry)return;
+  seen.set(key,p);
+  outlines.addData(f);
+  if(!isHome(p))return;
+  const est=2*p.SAR1_MBOR, prev=+p.prv_mbor;
+  const chg=prev>0?(p.SAR1_MBOR-prev)/prev:null;
+  const arrow=chg==null?'':chg>0.005?'▲':chg<-0.005?'▼':'■';
+  const chip=chg==null?'2025':`${arrow} ${Math.abs(chg*100).toFixed(0)}%`;
+  const street=String(p.PCOMBINED||'').replace(/\s+(ST|AVE|RD|DR|CT|LN|BLVD|PL|WAY|CIR|TRL|PKWY|TER)$/i,'');
+  const html=`<div class="tag c${labels.getLayers().length%3}"><div class="box"><div class="top"><span class="chip">${esc(chip)}</span>${esc(street)}</div><div class="row"><span class="price">${money(est)}</span><span class="est">EST.</span><span class="sl">///</span></div></div><div class="ln"></div><div class="dot"></div></div>`;
+  L.marker(centroid(f.geometry),{icon:L.divIcon({className:'pin',html,iconSize:[0,0],iconAnchor:[0,0]}),keyboard:false,riseOnHover:true})
+    .on('click',()=>showCard(p)).addTo(labels);
+}
+
+function showCard(p){
+  const est=2*p.SAR1_MBOR, prev=+p.prv_mbor, chg=prev>0?(p.SAR1_MBOR-prev)/prev:null;
+  const cls=chg==null?'':chg>=0?'up':'down';
+  const chgTxt=chg==null?'No 2024 value on file':`${chg>=0?'▲':'▼'} ${(Math.abs(chg)*100).toFixed(1)}% vs last year (assessed ${money(prev)} in 2024)`;
+  const link=/^https:\/\//.test(p.BSAlink||'')?p.BSAlink:(/^https:\/\//.test(p.WEBLINK||'')?p.WEBLINK:'');
+  $('cardBody').innerHTML=`
+    <h2>${esc(p.PCOMBINED||'Address not listed')}</h2>
+    <div class="sub">${esc([p.PRESSCITY,p.PDRESSZIP].filter(Boolean).join(' '))} · ${esc(p.PRTYCLSTXT||'')}</div>
+    <div class="big">≈ ${money(est)}</div>
+    <div class="chg ${cls}">${esc(chgTxt)}</div>
+    <dl>
+      <dt>2025 assessed (SEV)</dt><dd>${money(p.SAR1_MBOR)}</dd>
+      <dt>Taxable value</dt><dd>${p.TAX?money(p.TAX):'–'}</dd>
+      ${p.Acres?`<dt>Lot size</dt><dd>${esc((+p.Acres).toFixed(2))} acres</dd>`:''}
+      <dt>Parcel #</dt><dd>${esc(p.PELNUMBER||'–')}</dd>
+    </dl>
+    ${link?`<a class="go" href="${esc(link)}" target="_blank" rel="noopener">Sales history &amp; details (BS&amp;A)</a>`:''}
+    <div class="note">Estimate = 2 × assessed value from the county tax roll. Not an appraisal; often a bit low in a rising market.</div>`;
+  $('card').classList.add('show');
+}
+$('close').onclick=()=>$('card').classList.remove('show');
+map.on('click',()=>$('card').classList.remove('show'));
+
+// ---- parcel loading on map move ----
+let loadTimer=null,ctrl=null,lastBox='';
+function scheduleLoad(){clearTimeout(loadTimer);loadTimer=setTimeout(load,350)}
+async function load(){
+  if(map.getZoom()<MIN_ZOOM){setStatus('Zoom in to see home values');return}
+  const b=map.getBounds().pad(0.25);
+  const box=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()].map(v=>v.toFixed(5)).join(',');
+  if(box===lastBox)return; lastBox=box;
+  if(ctrl)ctrl.abort(); ctrl=new AbortController();
+  const q=new URLSearchParams({where:'1=1',geometry:box,geometryType:'esriGeometryEnvelope',inSR:'4326',
+    spatialRel:'esriSpatialRelIntersects',outFields:FIELDS,outSR:'4326',returnGeometry:'true',
+    geometryPrecision:'6',resultRecordCount:'2000',f:'geojson'});
+  setStatus('Loading values…');
+  try{
+    const r=await fetch(LAYER+'?'+q,{signal:ctrl.signal});
+    const j=await r.json();
+    if(j.error)throw new Error(j.error.message||'County server error');
+    (j.features||[]).forEach(addParcel);
+    const n=[...seen.values()].filter(isHome).length;
+    setStatus(j.features&&j.features.length?`${n} homes loaded`:'No parcels here (outside Kalamazoo County?)');
+    if(seen.size>6000){seen.clear();outlines.clearLayers();labels.clearLayers();lastBox=''}
+  }catch(e){if(e.name!=='AbortError'){setStatus('Could not load values: '+e.message);lastBox=''}}
+}
+map.on('moveend zoomend',scheduleLoad);
+
+// ---- GPS follow ----
+let follow=true,me=null,demoTimer=null,gotFix=false;
+function setFollow(on){follow=on;$('follow').classList.toggle('on',on)}
+$('follow').onclick=()=>{setFollow(!follow);if(follow&&me)map.setView(me.getLatLng(),Math.max(map.getZoom(),17))};
+map.on('dragstart',()=>setFollow(false));
+
+function moveTo(lat,lng){
+  const ll=[lat,lng];
+  if(!me)me=L.marker(ll,{icon:L.divIcon({className:'pin',html:'<div class="me"></div>',iconSize:[22,22],iconAnchor:[11,11]}),interactive:false,zIndexOffset:1000}).addTo(map);
+  else me.setLatLng(ll);
+  if(follow)map.setView(ll,map.getZoom()<MIN_ZOOM?17:map.getZoom(),{animate:true});
+}
+if('geolocation' in navigator){
+  navigator.geolocation.watchPosition(
+    pos=>{if(demoTimer)return;gotFix=true;moveTo(pos.coords.latitude,pos.coords.longitude)},
+    err=>{if(!gotFix)setStatus(err.code===1?'Location blocked: allow it, or try Demo drive':'No GPS yet: try Demo drive')},
+    {enableHighAccuracy:true,maximumAge:2000,timeout:20000});
+}else setStatus('No GPS on this device: try Demo drive');
+
+// ---- demo drive: south along Westnedge Ave, Kalamazoo ----
+const route=[[42.2860,-85.5912],[42.2640,-85.5912],[42.2500,-85.5912]];
+$('demo').onclick=()=>{
+  if(demoTimer){clearInterval(demoTimer);demoTimer=null;$('demo').classList.remove('on');$('demo').textContent='Demo drive';return}
+  $('demo').classList.add('on');$('demo').textContent='Stop demo';setFollow(true);map.setZoom(18);
+  let seg=0,t=0;const step=0.00012; // ~13 m per tick, ~30 mph at 1 tick/sec
+  demoTimer=setInterval(()=>{
+    const a=route[seg],b=route[seg+1];const d=Math.hypot(b[0]-a[0],b[1]-a[1]);
+    t+=step/d;if(t>=1){t=0;seg++;if(seg>=route.length-1)seg=0}
+    const A=route[seg],B=route[seg+1];
+    moveTo(A[0]+(B[0]-A[0])*t,A[1]+(B[1]-A[1])*t);
+  },1000);
+};
+
+scheduleLoad();
+}
+</script>
+</body>
+</html>
